@@ -19,6 +19,11 @@ module pcie6_fec_encoder (
 
     always @* begin
         p_synd = 7'd0;
+        //fix: 7-bit syndrome (1..127) wraps mod 128 across i=0..247 (bit 127 wraps to 0;
+        //fix: bits 128..247 alias bits 0..119). Use <= 120 data bits per 7-bit syndrome
+        //fix: (e.g., 64-bit chunks with i[6:0]+1 -> 1..64) and protect parity with P7:
+        //fix:   for (i = 0; i < 64; i = i + 1)
+        //fix:       if (data_in[i]) p_synd = p_synd ^ (i[6:0] + 7'd1);
         for (i = 0; i < 248; i = i + 1) begin
             if (data_in[i]) begin
                 p_synd = p_synd ^ ((i[6:0]) + 7'd1);
@@ -26,6 +31,7 @@ module pcie6_fec_encoder (
         end
     end
 
+    //fix: wire p_overall = ^data_in ^ (^p_synd); // Include Hamming parity so 1-bit parity flips are not fatal
     wire p_overall = ^data_in; // Parity of all data bits
     assign parity_out = {p_overall, p_synd};
 endmodule
@@ -51,6 +57,7 @@ module pcie6_fec_decoder (
     end
 
     wire [6:0] syn_diff = syn_calc ^ parity_in[6:0];
+    //fix: wire p_overall_calc = ^data_in ^ (^parity_in[6:0]); // Cover P0..P6 + data so single-bit parity errors set overall_mismatch=1
     wire p_overall_calc = ^data_in;
     wire overall_mismatch = (p_overall_calc != parity_in[7]);
 
@@ -60,6 +67,9 @@ module pcie6_fec_decoder (
     // - syn_diff != 0 and overall_mismatch: Single bit error in data
     // - syn_diff == 0 and overall_mismatch: Single bit error in parity bit P7
     // - syn_diff != 0 and !overall_mismatch: Double error!
+    //fix: With parity bits kept separate from data indices (e.g. 64b chunk, weight-1 syn_diff only if data uses power-of-2-excluded codes, or <=64b with P7 covering {P[6:0],data}):
+    //fix:   assign err_corrected = has_syn_error && overall_mismatch && (syn_diff <= 7'd64);
+    //fix:   assign err_fatal     = has_syn_error && (!overall_mismatch || (syn_diff > 7'd64));
     assign err_corrected = has_syn_error && overall_mismatch;
     assign err_fatal     = has_syn_error && !overall_mismatch;
 

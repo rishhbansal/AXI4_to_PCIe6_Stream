@@ -34,6 +34,11 @@ module pcie6_phy_to_protocol (
     function [1:0] gray_pam4_to_bin;
         input [1:0] gray;
         begin
+            //fix: Inverse for voltage-ordered Gray code (00, 01, 11, 10) if pcie6_protocol_to_phy.v is updated:
+            //fix:   2'b00: gray_pam4_to_bin = 2'b00;
+            //fix:   2'b01: gray_pam4_to_bin = 2'b01;
+            //fix:   2'b11: gray_pam4_to_bin = 2'b10;
+            //fix:   2'b10: gray_pam4_to_bin = 2'b11;
             case (gray)
                 2'b00: gray_pam4_to_bin = 2'b00;
                 2'b01: gray_pam4_to_bin = 2'b01;

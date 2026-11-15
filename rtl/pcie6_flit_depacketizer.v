@@ -51,6 +51,12 @@ module pcie6_flit_depacketizer #(
     reg [FLIT_BITS-1:0] rx_flit_buf;
 
     // FEC decoder for chunk 7
+    //fix: Only chunk 7 ([2047:1800]) is FEC-decoded and rx_parity occupies payload bits [1799:1792].
+    //fix: Decode all FLIT chunks across dedicated FEC parity bits and recompute full-FLIT CRC-32:
+    //fix:   wire [2015:0] payload_for_crc = {corrected_flit[2015:32], corrected_flit[31:0]}; // Match TX CRC scope
+    //fix:   s2_crc32_beat #(.DATA_W(512)) u_rx_crc_b0 (.crc_in(32'hFFFFFFFF), .data(corrected_flit[511:0]),    .keep({64{1'b1}}), .crc_full(crc_s0), ...);
+    //fix:   ... chain beats 0..3 (or beat 0..rec_last_beat with final_keep) ...
+    //fix:   wire crc_match = (crc_s3 == ~rec_crc);
     wire [247:0] corrected_chunk7_data;
     wire         chunk_corrected;
     wire         chunk_fatal;
@@ -99,6 +105,13 @@ module pcie6_flit_depacketizer #(
             case (state)
                 S_RX_FLIT: begin
                     m_axis_tvalid <= 1'b0;
+                    //fix: Add a 2-FLIT ping-pong / FIFO input buffer + flit_rx_ready backpressure and sync
+                    //fix: rx_beat_cnt to flit_rx_start, because a single FSM drops incoming FLIT beats while
+                    //fix: S_TX_AXIS stalls under m_axis_tready==0 or TX short-packet cadence < 12 cycles:
+                    //fix:   if (flit_rx_valid) begin
+                    //fix:       if (flit_rx_start) rx_flit_buf[255:0] <= flit_rx_data;
+                    //fix:       ... push completed FLIT (on flit_rx_end) into 2-entry FLIT FIFO ...
+                    //fix:   end
                     if (flit_rx_valid) begin
                         rx_flit_buf[rx_beat_cnt*256 +: 256] <= flit_rx_data;
 
@@ -114,6 +127,16 @@ module pcie6_flit_depacketizer #(
 
                 S_TX_AXIS: begin
                     // Pulse telemetry on beat 0 when FLIT is fully registered
+                    //fix: Guard telemetry pulses with a one-shot flit_eval_done register so flags do not
+                    //fix: repeat on every stalled cycle when m_axis_tready==0, and verify real crc_match
+                    //fix: instead of checking (rec_crc != 32'h0):
+                    //fix:   if (!flit_eval_done) begin
+                    //fix:       flit_eval_done <= 1'b1;
+                    //fix:       if (chunk_corrected) fec_corrected <= 1'b1;
+                    //fix:       if (chunk_fatal)     fec_fatal     <= 1'b1;
+                    //fix:       if (!chunk_fatal && crc_match) crc_ok <= 1'b1;
+                    //fix:       else if (!chunk_fatal)         crc_err <= 1'b1;
+                    //fix:   end
                     if (tx_beat_cnt == 2'd0) begin
                         if (chunk_corrected) fec_corrected <= 1'b1;
                         if (chunk_fatal)     fec_fatal     <= 1'b1;
@@ -131,6 +154,10 @@ module pcie6_flit_depacketizer #(
                         state         <= S_RX_FLIT;
                     end else if (!m_axis_tvalid || m_axis_tready) begin
                         m_axis_tvalid <= 1'b1;
+                        //fix: Restore m_axis_tkeep and m_axis_tlast from encoded header fields ([30]=eop,
+                        //fix: [29:28]=last_beat, [27:21]=last_nbytes) instead of hardcoding all-1s / beat 3:
+                        //fix:   m_axis_tkeep <= (tx_beat_cnt == rec_last_beat) ? keep_from_nbytes(rec_last_nbytes) : {OUT_KEEP_W{1'b1}};
+                        //fix:   m_axis_tlast <= rec_eop && (tx_beat_cnt == rec_last_beat);
                         m_axis_tkeep  <= {OUT_KEEP_W{1'b1}};
                         m_axis_tsrc   <= rec_src;
                         m_axis_tlast  <= (tx_beat_cnt == 2'd3);

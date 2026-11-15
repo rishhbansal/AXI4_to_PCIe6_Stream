@@ -60,6 +60,12 @@ module pcie6_link_layer #(
     );
 
     // FEC Encoder for chunk 7 (top 248 bits protected by 8-bit SEC-DED parity)
+    //fix: Only chunk 7 ([2047:1800], 12.1% of FLIT) is FEC-encoded and its 8 parity bits overwrite
+    //fix: payload bits [1799:1792]. Extend FEC across all 2048 FLIT bits using dedicated FEC bytes
+    //fix: (e.g. extra FLIT/parity beat or sideband parity) instead of overwriting payload bytes:
+    //fix:   genvar c; generate for (c = 0; c < 32; c = c + 1) begin : g_fec
+    //fix:       pcie6_fec64_encoder u_fec_enc_c (.data_in(flit_buffer[c*64 +: 64]), .parity_out(fec_par_all[c*8 +: 8]));
+    //fix:   end endgenerate
     wire [7:0] fec_par;
     pcie6_fec_encoder u_fec_enc (
         .data_in   (flit_buffer[2047:1800]),
@@ -92,6 +98,30 @@ module pcie6_link_layer #(
                     flit_tend   <= 1'b0;
 
                     if (raw_fire) begin
+                        //fix: On short packets (raw_tlast when accum_cnt < 2'd3): zero unused beats, encode
+                        //fix: raw_tlast/accum_cnt/nvalid_beat in reserved bits [30:16], embed ~final_crc in
+                        //fix: [2047:2016], and ALWAYS reset crc_accum <= 32'hFFFFFFFF when closing a FLIT:
+                        //fix:   wire [31:0] final_crc = (raw_tkeep == {64{1'b1}}) ? crc_beat_full : crc_beat_part;
+                        //fix:   if (accum_cnt == 2'd0) begin
+                        //fix:       flit_buffer[511:0]    <= {raw_tdata[511:32], raw_tsrc, raw_tlast, accum_cnt, nvalid_beat[6:0], 5'd0, flit_seq};
+                        //fix:       flit_buffer[2047:512] <= raw_tlast ? {~final_crc, 1504'd0} : 1536'd0;
+                        //fix:   end else if (accum_cnt == 2'd1) begin
+                        //fix:       flit_buffer[1023:512] <= raw_tdata;
+                        //fix:       if (raw_tlast) flit_buffer[2047:1024] <= {~final_crc, 992'd0};
+                        //fix:   end else if (accum_cnt == 2'd2) begin
+                        //fix:       flit_buffer[1535:1024] <= raw_tdata;
+                        //fix:       if (raw_tlast) flit_buffer[2047:1536] <= {~final_crc, 480'd0};
+                        //fix:   end else begin
+                        //fix:       flit_buffer[2047:1536] <= {~final_crc, raw_tdata[479:0]};
+                        //fix:   end
+                        //fix:   if (accum_cnt == 2'd3 || raw_tlast) begin
+                        //fix:       flit_buffer[30]    <= raw_tlast;         // Preserve EOP flag for multi-beat FLITs
+                        //fix:       flit_buffer[29:28] <= accum_cnt;         // Last valid 512b beat index (0..3)
+                        //fix:       flit_buffer[27:21] <= nvalid_beat[6:0];  // Valid byte count in final beat (0..64)
+                        //fix:       crc_accum          <= 32'hFFFFFFFF;      // Reset CRC on EVERY closed FLIT
+                        //fix:   end else begin
+                        //fix:       crc_accum          <= crc_beat_full;
+                        //fix:   end
                         if (accum_cnt == 2'd0) begin
                             flit_buffer[511:0] <= {raw_tdata[511:32], raw_tsrc, 15'd0, flit_seq};
                             crc_accum          <= crc_beat_full;
