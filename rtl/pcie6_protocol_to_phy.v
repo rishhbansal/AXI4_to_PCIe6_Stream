@@ -10,8 +10,8 @@
 //    - Converts each 2-bit dibit into a Gray-coded PAM4 symbol:
 //        Binary 2'b00 -> Gray 2'b00 (Symbol level 0: -3)
 //        Binary 2'b01 -> Gray 2'b01 (Symbol level 1: -1)
-//        Binary 2'b11 -> Gray 2'b10 (Symbol level 2: +1)
-//        Binary 2'b10 -> Gray 2'b11 (Symbol level 3: +3)
+//        Binary 2'b10 -> Gray 2'b11 (Symbol level 2: +1)
+//        Binary 2'b11 -> Gray 2'b10 (Symbol level 3: +3)
 //    - Each 64-bit lane yields 32 PAM4 symbols (64 bits symbol bus).
 // 3. Emits 4-lane parallel symbol bus to analog PHY / Multi-Lane SerDes.
 // -----------------------------------------------------------------------------
@@ -69,18 +69,12 @@ module pcie6_protocol_to_phy (
     function [1:0] bin_to_gray_pam4;
         input [1:0] dibit;
         begin
-            //fix: Level 1 (01) and Level 2 (10) below have Hamming distance 2 on the wire.
-            //fix: For strict 1-bit adjacent-voltage Gray ordering across [-3V,-1V,+1V,+3V]
-            //fix: matching README.md (00 -> 01 -> 11 -> 10):
-            //fix:   2'b00: bin_to_gray_pam4 = 2'b00; // Level 0 (-3)
-            //fix:   2'b01: bin_to_gray_pam4 = 2'b01; // Level 1 (-1)
-            //fix:   2'b10: bin_to_gray_pam4 = 2'b11; // Level 2 (+1)
-            //fix:   2'b11: bin_to_gray_pam4 = 2'b10; // Level 3 (+3)
             case (dibit)
                 2'b00: bin_to_gray_pam4 = 2'b00; // Level 0 (-3)
                 2'b01: bin_to_gray_pam4 = 2'b01; // Level 1 (-1)
-                2'b11: bin_to_gray_pam4 = 2'b10; // Level 2 (+1)
-                2'b10: bin_to_gray_pam4 = 2'b11; // Level 3 (+3)
+                2'b10:   bin_to_gray_pam4 = 2'b11; // Level 2 (+1)
+                2'b11:   bin_to_gray_pam4 = 2'b10; // Level 3 (+3)
+                default: bin_to_gray_pam4 = 2'b00;
             endcase
         end
     endfunction

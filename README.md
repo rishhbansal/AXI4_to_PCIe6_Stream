@@ -1,263 +1,143 @@
 # AXI4-Stream to PCIe Gen 6 Protocol Bridge (RTL to GDSII)
-### SARCATHON 2026 — Stage 1 & Stage 2 Complete Hardware Submission
+### SARCATHON 2026 — Updated RTL, Verification & SkyWater 130nm Implementation
 
-[![Verilog](https://img.shields.io/badge/HDL-Verilog%20%2F%20SystemVerilog-blue.svg)](rtl/)
-[![PDK](https://img.shields.io/badge/PDK-SkyWater%20130nm%20(sky130)-green.svg)](flow/)
-[![Flow](https://img.shields.io/badge/Physical%20Design-OpenLane%20%2F%20OpenROAD-purple.svg)](flow/)
-[![PCIe](https://img.shields.io/badge/PCIe-Gen%206%20(PAM4%20%2B%20256B%20FLIT)-orange.svg)](rtl/)
-[![Regression](https://img.shields.io/badge/Regression-6%2F6%20Passed%20(100%25)-brightgreen.svg)](sim/)
-[![Extra-Testbenches](https://img.shields.io/badge/Extra%20Testbenches-8%2F8%20Passed%20(100%25)-brightgreen.svg)](extra_testbenches/)
-[![DRC](https://img.shields.io/badge/Magic%20DRC-0%20Violations%20(Clean)-success.svg)](flow/reports/)
+[![Verilog](https://img.shields.io/badge/HDL-Verilog-blue.svg)](rtl/)
+[![PDK](https://img.shields.io/badge/PDK-SkyWater%20130nm%20(sky130hd)-green.svg)](axi4_pcie6_bridge_top_sky130hd.gds)
+[![Flow](https://img.shields.io/badge/Physical%20Design-OpenROAD%20%2F%20ORFS-purple.svg)](axi4_pcie6_bridge_top_sky130hd.gds)
+[![FPGA Timing](https://img.shields.io/badge/Vivado%20200MHz-WNS%20%2B0.256ns%20(MET)-brightgreen.svg)](rtl/)
+[![KLayout DRC](https://img.shields.io/badge/Sky130%20KLayout%20DRC-0%20Violations-success.svg)](axi4_pcie6_bridge_top_sky130hd.gds)
 
-A synthesizable, high-throughput **AXI4-Stream to PCIe Gen 6 Protocol Bridge** designed from RTL specification down to a tapeout-clean **GDSII silicon layout**. 
-
-The hardware targets high-speed data movement between on-chip accelerators and host server memory across two primary industry workloads:
-1. **SmartNIC Network Packet Processing**: Continuous streams of Ethernet frames (64-byte runts to 9,000-byte Jumbo frames).
-2. **Machine Learning Inference Accelerators**: High-throughput bursts of neural network weight vectors and feature map tensors.
+A synthesizable **dual-port 512-bit AXI4-Stream to 4-lane PAM4 PCIe Gen 6 (`256-Byte` / `2048-bit` FLIT) Protocol Bridge** implemented from Verilog RTL through FPGA timing closure (`200 MHz` in Vivado) and **SkyWater 130 nm (`sky130hd`) GDSII** (`0` KLayout DRC violations, `0` detailed-route DRCs).
 
 ---
 
-## 🏛️ System Architecture
+## System Architecture
 
-The architecture directly implements the 3-tier pipeline specified in the SARCATHON hardware specification:
-
-```
+```text
         SmartNIC Network (512-bit)               ML Accelerator (512-bit)
        [s0_axis_tdata, tkeep, tvalid]         [s1_axis_tdata, tkeep, tvalid]
                      \                                      /
                       v                                    v
      +-------------------------------------------------------------------------+
-     | LAYER 1: Interconnect Layer (pcie6_crossbar_top.v)                      |
-     | - Packet-locked Dynamic Arbiter (Round-Robin, prevents interleaving)   |
-     | - Decoupled 2-Slot Register Slice (Skid Buffer)                         |
+     | LAYER 1: Interconnect Layer (pcie6_crossbar_top.v, s2_axis_regslice.v)  |
+     | - Packet-locked Round-Robin Arbiter (atomic TLAST packet framing)       |
+     | - 2-Slot Skid Buffer (breaks combinational ready/valid loops)           |
      +-------------------------------------------------------------------------+
                                           |
                                           v  Raw Internal Parallel Bus (512-bit)
      +-------------------------------------------------------------------------+
-     | LAYER 2: Link Layer (pcie6_link_layer.v, pcie6_fec.v)                   |
-     | - Bundles data into fixed 256-Byte (2048-bit) Flow Information Units   |
-     | - Single-Cycle Parallel CRC-32 Engine (GF(2) Matrix XOR Tree)           |
-     | - Forward Error Correction (FEC) SEC-DED Hamming Matrix Engine          |
+     | LAYER 2: Link Layer (pcie6_link_layer.v, s2_crc32_gen.v, pcie6_fec.v)   |
+     | - Packs 1..4 beats into fixed 256-Byte (2048-bit) FLITs w/ TKEEP mask   |
+     | - 2-Stage Balanced 64-bit TKEEP Popcount (LUT4 -> pop8 -> binary tree)  |
+     | - Parameterized IEEE 802.3 CRC-32 (0xEDB88320), sequential 256-bit TX   |
+     | - 2-Stage Pipelined 8-Slice [2048, 2036, 4] Extended Hamming SEC-DED    |
      +-------------------------------------------------------------------------+
                                           |
                                           v  System-Synchronous 256-bit Bus (8 beats/FLIT)
      +-------------------------------------------------------------------------+
-     | LAYER 3: Protocol-to-PHY (PCIe Gen 6) Layer (pcie6_protocol_to_phy.v)   |
-     | - Multi-Lane Striping: 32 bytes interleaved across Lane 0 - Lane 3      |
-     | - Gray-Coded PAM4 Modulation: 2 bits -> 1 Symbol (-3, -1, +1, +3)       |
+     | LAYER 3: Protocol-to-PHY Layer (pcie6_protocol_to_phy.v)                |
+     | - 4-Lane Round-Robin Byte Striping (8 bytes / 64 bits per lane/cycle)   |
+     | - Gray-Coded PAM4 Mapping: 00->00, 01->01, 10->11, 11->10               |
      +-------------------------------------------------------------------------+
                                           |
                                           v  4-Lane Parallel Symbol Bus (32 symbols/lane/clk)
                                 [To Multi-Lane SerDes PHY]
 ```
 
-### Architectural Breakdown
-
-#### 1. Interconnect Layer (`pcie6_crossbar_top.v`)
-- **Dual 512-bit AXI4-Stream Inputs**: Handles concurrent data streams from the Network controller and the ML engine.
-- **Packet-Locked Dynamic Arbitration**: Naive beat-by-beat arbitration would interleave slices of different packets, corrupting downstream FLITs. The arbiter asserts a lock on packet start and holds grant until `TLAST && TREADY` complete, preserving packet atomicity.
-- **2-Slot Skid Buffer (Register Slice)**: Eliminates combinational timing loops between upstream `s_tready` and downstream `m_tready`. If downstream stalls under backpressure, in-flight data safely absorbs into the second buffer slot without dropping throughput or inserting bubble cycles.
-- **Output**: 512-bit Raw Internal Parallel Bus with source routing tags.
-
-#### 2. Link Layer (`pcie6_link_layer.v` & `pcie6_fec.v`)
-- **Fixed 256-Byte FLIT Packaging**: In accordance with the PCIe Gen 6 standard, packets are packaged into uniform 2048-bit (256-Byte) Flow Information Units (FLITs) over 4 beats (4 × 64 B = 256 B).
-- **Single-Cycle Parallel CRC-32**: Serial CRC requires 512 clock cycles per beat. Leveraging the linearity of CRC over Galois Field GF(2), we implemented a static parallel XOR tree (depth ≤ 6 gates) that ingests all 64 bytes and updates the 32-bit CRC state on the exact same clock edge.
-- **Forward Error Correction (FEC)**: PAM4 modulation carries a -9.5 dB SNR penalty compared to NRZ, degrading raw BER. To prevent continuous retransmissions, we implemented an interleaved **SEC-DED (Single Error Correction, Double Error Detection)** Hamming matrix code to correct bit-flips in-flight.
-- **Bus Width Conversion**: Serializes the 2048-bit FLIT onto a System-Synchronous 256-bit bus across 8 clock cycles.
-
-#### 3. Protocol-to-PHY Layer (`pcie6_protocol_to_phy.v`)
-- **Multi-Lane Striping**: Distributes the 256-bit bus round-robin across 4 physical SerDes lanes (8 bytes / 64 bits per lane per clock).
-- **Gray-Coded PAM4 Mapping**: Maps 2-bit dibits to 4 voltage levels:
-  - `2'b00` → Level 0 (-3V)
-  - `2'b01` → Level 1 (-1V)
-  - `2'b11` → Level 2 (+1V)
-  - `2'b10` → Level 3 (+3V)
-  
-  Adjacent levels differ by only **1 bit** (Hamming distance = 1). An analog ±1 level shift due to channel noise causes at most a 1-bit error, ensuring it remains fully within the correction budget of the SEC-DED FEC engine.
-
-#### 4. Closed-Loop Verification Subsystem (`pcie6_phy_to_protocol.v`, `pcie6_flit_depacketizer.v`)
-- Serves as the golden reference receiver: performs Gray de-mapping, 4-lane de-striping, FLIT reassembly, real-time FEC syndrome decoding, in-flight single-bit repair, inline fatal error squelching, CRC verification, and AXI packet reconstruction.
+### Key RTL Improvements in This Revision
+1. **Compact Parameterized CRC-32 ([`rtl/s2_crc32_gen.v`](rtl/s2_crc32_gen.v)):** Replaced 1,179 lines of unrolled equations with a 56-line parameterized `s2_crc32_beat #(parameter DATA_W)` module implementing reflected IEEE 802.3 (`0xEDB88320`) CRC-32.
+2. **Pipelined TX Link Layer ([`rtl/pcie6_link_layer.v`](rtl/pcie6_link_layer.v) & [`rtl/pcie6_fec.v`](rtl/pcie6_fec.v)):**
+   - Added `pcie6_fec_encoder_pipe`: splits the 2,036-bit full-FLIT SEC-DED Hamming parity tree into 8 slices (`7×256` + `1×244` bits) across 2 registered stages.
+   - Replaced combinational 512-bit TX CRC behind `TKEEP` masking with a registered 256-bit sequential CRC (`u_crc256`) over prefetched half-beats.
+   - Replaced the serial `TKEEP` popcount loop with a 2-stage balanced popcount (`pop4_fn` -> `pop8_reg` -> binary adder tree).
+3. **Sequential RX CRC Reuse ([`rtl/pcie6_flit_depacketizer.v`](rtl/pcie6_flit_depacketizer.v)):** Replaced 4 chained combinational RX CRC blocks (`u_rx_crc0..3`) with a single reused `s2_crc32_beat #(.DATA_W(512))` operating beat-by-beat.
+4. **Lint Cleanliness:** Added exhaustive `default:` branches in PAM4 Gray mappers (`pcie6_protocol_to_phy.v`, `pcie6_phy_to_protocol.v`), removed unused CRC dummy wires, and cleaned static bit-width warnings.
 
 ---
 
-## 🧪 Verification & Application Workloads
+## FPGA Synthesis & Timing Closure (Vivado)
 
-Verification was conducted via automated, self-checking SystemVerilog testbenches with scoreboarding and channel fault injection.
+Targeting `axi4_pcie6_bridge_top` at **`200 MHz` (`5.0 ns`)** in Vivado (Out-of-Context mode for the 1,420-port internal IP bus):
 
-```
-======================================================================
-  SARCATHON 2026: AXI4 <-> PCIe Gen 6 Complete Regression Suite
-======================================================================
-
-[*] Compiling: CRC-32 Golden Value Check...
-[PASS] CRC-32 Golden Value Check (IEEE 802.3 Check: 0xCBF43926)
-
-[*] Compiling: Directed & Fault Loopback (51 cases)...
-[PASS] Directed & Fault Loopback (51 cases, 45 ok, 6 bad rejected)
-
-[*] Compiling: Network Packet Workload (SmartNIC 64B-9000B)...
-[PASS] Network Packet Workload (SmartNIC 64B-9000B, 11478 B, 43 FLITs)
-
-[*] Compiling: ML Inference Accelerator Workload (Tensor Bursts)...
-[PASS] ML Inference Accelerator Workload (Tensor Bursts, 7168 B, 28 FLITs)
-
-[*] Compiling: Fault Tolerance, FEC & Reset Recovery...
-[PASS] Fault Tolerance, FEC & Reset Recovery (In-flight repair verified)
-
-[*] Compiling: Full End-to-End Bridge Architecture Integration...
-[PASS] Full End-to-End Bridge Architecture Integration
-
-======================================================================
- REGRESSION SUMMARY: 6/6 Test Suites Passed (100.0%)
-======================================================================
- >>> ALL VERIFICATION REQUIREMENTS SATISFIED <<< 
-```
-
-### Workload Details:
-1. **SmartNIC Network Workload (`tb/tb_workload_network.v`)**:
-   - Sweeps frame sizes across 64B (runt/ACK), 128B, 256B, 512B, 1518B (standard MTU), and **9,000B Jumbo frames**.
-   - Verified zero packet corruption across 11,478 bytes (43 FLITs).
-2. **ML Inference Workload (`tb/tb_workload_ml.v`)**:
-   - High-bandwidth continuous streaming of INT8/FP16 tensor weight layers (1 KB, 2 KB, 4 KB bursts).
-   - Injected **25% randomized downstream backpressure** stalls; verified zero buffer overflows or dropped beats across 7,168 bytes (28 FLITs).
-3. **Channel Fault Tolerance (`tb/tb_fault_tolerance.v`)**:
-   - Injected single-bit errors into active PAM4 symbol lanes → FEC detected syndrome, corrected the bit in-flight (`fec_corrected == 1`), and FLIT CRC passed with 0 payload loss.
-   - Injected multi-bit fatal errors → flagged uncorrectable error (`fec_fatal == 1`), activated inline hardware squelch, and rejected packet.
-   - Triggered mid-stream asynchronous reset → verified clean recovery without state machine lockup.
+| Timing Check | Slack | Failing Endpoints | Total Endpoints | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Setup (`WNS`)** | **`+0.256 ns`** (`TNS = 0.000 ns`) | **`0`** | `9,520` | **MET** |
+| **Hold (`WHS`)** | **`+0.122 ns`** (`THS = 0.000 ns`) | **`0`** | `9,520` | **MET** |
+| **Pulse Width (`WPWS`)** | **`+2.000 ns`** (`TPWS = 0.000 ns`) | **`0`** | `4,830` | **MET** |
 
 ---
 
-## 🔬 Physical Design & Tapeout Results (OpenLane / SkyWater 130nm)
+## ASIC Physical Implementation (SkyWater 130 nm — `sky130hd` / ORFS)
 
-The top-level bridge (`axi4_pcie6_bridge_top`) was physically implemented through the complete RTL-to-GDSII flow using **OpenLane / OpenROAD** targeting the **SkyWater 130nm (`sky130_fd_sc_hd`)** standard cell library.
+The updated top-level TX bridge (`axi4_pcie6_bridge_top`) was implemented end-to-end through **OpenROAD-flow-scripts (ORFS)** targeting **SkyWater 130 nm (`sky130hd`)**:
 
-| Design Metric | Value | Significance |
-|---|---|---|
-| **Technology Node** | SkyWater 130nm (`sky130A`) | Open-source manufacturable foundry PDK |
-| **Die Dimensions** | 1500 × 1500 µm (2.25 mm²) | Absolute sizing providing 6,000 µm perimeter |
-| **Physical I/O Pins** | **1,420 pins** | Dual 512-bit data + keeps + SerDes lanes |
-| **Core Area** | 1470 × 1470 µm (0.303 mm² logic) | Clean power ring margins |
-| **Total Standard Cells** | **24,708 cells** | Gate-level logic mapping |
-| **Sequential Flip-Flops**| **4,344 registers (`dfxtp_2`)** | 512-bit crossbar, FLIT buffer, pipeline stages |
-| **Metal Routing Layers** | 5 Layers (`met1` to `met5`) | Detailed routing via TritonRoute |
-| **Clock Tree Target** | Balanced H-Tree (TritonCTS) | Clock skew < 100 ps |
-| **Magic DRC Signoff** | **`COUNT: 0` (Clean)** | **Zero design rule violations** |
-| **Final GDSII Size** | **90.01 MB** (`axi4_pcie6_bridge_top.gds`) | Tapeout-ready mask layout |
-
-### Silicon Layout Preview (KLayout)
-Open `axi4_pcie6_bridge_top.gds` in KLayout to inspect the full die:
-- **Perimeter**: 1,420 physical I/O pads.
-- **Outer Ring**: `VPWR` (1.8V) and `VGND` (0V) power distribution network (PDN).
-- **Center**: Standard cell rows containing the 24,708 placed and routed logic cells.
+| Signoff Metric | Result |
+| :--- | :--- |
+| **Technology / Cell Library** | SkyWater 130 nm (`sky130_fd_sc_hd`, `met1`–`met5`) |
+| **Final GDSII Layout** | [`axi4_pcie6_bridge_top_sky130hd.gds`](axi4_pcie6_bridge_top_sky130hd.gds) (`46 MB`) |
+| **KLayout Signoff DRC (`6_drc.lyrdb`)** | **`0` violations** |
+| **OpenROAD Detailed-Route DRC (`5_route_drc.rpt`)** | **`0` violations** |
+| **Post-SPEF Hold Timing (`min`)** | **`+0.404 ns` (`MET`)** |
+| **Post-SPEF Setup Timing (`max`, `10.0 ns` target)** | `WNS = -9.12 ns` (`Fmax ≈ 52 MHz`; Yosys maps the `for`-loop CRC serially on 130 nm) |
+| **Post-SPEF Total Power** | **`56.4 mW`** (`70.0%` internal, `30.0%` switching) |
 
 ---
 
-## 📁 Repository Structure
+## Verification Testbenches
 
+### Invigilator Verification Suite (`invigilator_tb/`)
+Self-checking protocol, arbitration, fault-injection, and fuzz testbenches designed to stress the full TX -> PAM4 -> RX loopback:
+- [`invigilator_tb/tb_invig_1_protocol_framing.v`](invigilator_tb/tb_invig_1_protocol_framing.v) — AXI4-Stream `TKEEP` sweep (`1B..64B`), unaligned lengths, FLIT sequence/framing checks.
+- [`invigilator_tb/tb_invig_2_arbitration_backpressure_reset.v`](invigilator_tb/tb_invig_2_arbitration_backpressure_reset.v) — Dual-port round-robin fairness, mid-packet stalls, random `phy_ready` backpressure, and mid-flight reset recovery.
+- [`invigilator_tb/tb_invig_3_pam4_fec_saturation.v`](invigilator_tb/tb_invig_3_pam4_fec_saturation.v) — Full-FLIT PAM4 single-bit error correction (`fec_corrected`), double-bit fatal detection/squelch (`fec_fatal`), and line-rate saturation.
+- [`invigilator_tb/tb_invig_4_constrained_random_fuzz.v`](invigilator_tb/tb_invig_4_constrained_random_fuzz.v) — Constrained-random dual-port packet sizes, `TKEEP` patterns, and randomized backpressure.
+- [`invigilator_tb/tb_invig_5_boundary_and_error_isolation.v`](invigilator_tb/tb_invig_5_boundary_and_error_isolation.v) — Boundary conditions, consecutive error isolation, and recovery verification.
+
+### Original Regression Suite (`tb/` & `sim/`)
+- [`tb/tb_crc_beat.v`](tb/tb_crc_beat.v), [`tb/tb_loopback.v`](tb/tb_loopback.v), [`tb/tb_workload_network.v`](tb/tb_workload_network.v), [`tb/tb_workload_ml.v`](tb/tb_workload_ml.v), [`tb/tb_fault_tolerance.v`](tb/tb_fault_tolerance.v), [`tb/tb_bridge_complete.v`](tb/tb_bridge_complete.v)
+
+---
+
+## Running Simulations in Vivado (Tcl Console)
+
+```tcl
+catch {close_sim -force}
+set_property top tb_invig_1_protocol_framing [get_filesets sim_1]
+update_compile_order -fileset sim_1
+launch_simulation
+run all
 ```
+
+View the SkyWater 130 nm layout in KLayout:
+```bash
+klayout axi4_pcie6_bridge_top_sky130hd.gds
+```
+
+---
+
+## Repository Structure
+
+```text
 AXI4_to_PCIe6_Stream/
-├── rtl/                                # Synthesizable Verilog RTL
-│   ├── axi4_pcie6_bridge_top.v         # Master Top-Level Bridge (GDSII Top)
-│   ├── pcie6_crossbar_top.v            # Dual 512-bit crossbar & dynamic arbiter
-│   ├── s2_axis_regslice.v              # 2-slot decoupled skid buffer
-│   ├── pcie6_link_layer.v              # 256-Byte FLIT packetizer & framing engine
-│   ├── s2_crc32_gen.v                  # Parallel GF(2) single-cycle CRC-32 engine
-│   ├── pcie6_fec.v                     # SEC-DED Hamming Forward Error Correction
-│   ├── pcie6_protocol_to_phy.v         # 4-lane striping, Gray coding & PAM4 mapping
-│   ├── pcie6_phy_to_protocol.v         # Golden RX: PAM4 de-mapping & de-striping
-│   └── pcie6_flit_depacketizer.v       # Golden RX: FLIT unpacker, in-flight FEC repair & squelch
-├── tb/                                 # Verification Testbenches
-│   ├── tb_crc_beat.v                   # Unit test: IEEE 802.3 check vector (0xCBF43926)
-│   ├── tb_loopback.v                   # Directed & randomized loopback (51 test cases)
-│   ├── tb_workload_network.v           # SmartNIC Ethernet frames (64B to 9000B Jumbo)
-│   ├── tb_workload_ml.v                # ML inference accelerator tensor stream bursts
-│   ├── tb_fault_tolerance.v            # In-flight PAM4 bit-flip repair & reset recovery
-│   └── tb_bridge_complete.v            # Full end-to-end integration testbench
-├── extra_testbenches/                  # 8 Extra Stress & Boundary Testbenches
-│   ├── tb_judge_stress_contention.v    # Concurrent dual-port line-rate contention
-│   ├── tb_judge_backpressure_torture.v # Pathological backpressure & skid buffer torture
-│   ├── tb_judge_pam4_fec_matrix.v      # Multi-lane PAM4 noise & SEC-DED FEC matrix
-│   ├── tb_judge_workload_dynamics.v    # Dynamic runts/tensors & mid-flight reset recovery
-│   ├── tb_judge_line_rate_saturation.v # 100% duty-cycle saturation & latency profiling
-│   ├── tb_break_partial_tkeep.v        # Boundary: Unaligned partial TKEEP handling
-│   ├── tb_break_head_of_line_blocking.v# Boundary: Arbiter lock under stalled master
-│   ├── tb_break_burst_noise_packet_loss.v # Boundary: Multi-bit PAM4 burst noise squelch
-│   └── run_extra_tests.py              # Master runner for all 8 extra tests
-├── prototypes/                         # Sub-block prototypes & legacy testing blocks (not part of rtl and not considered under rtl to gdsII)
-├── flow/                               # Physical Design (RTL-to-GDSII)
-│   ├── config.json                     # OpenLane physical design configuration
-│   ├── constraints.sdc                 # Synopsys Design Constraints (SDC)
-│   ├── run_yosys_synth.tcl             # Standalone gate-level synthesis script
-│   ├── setup_and_run_gds.sh            # Automated OpenLane execution shell script
-│   └── reports/                        # Implementation Signoff Reports
-│       ├── signoff/drc.rpt             # Magic DRC signoff report (COUNT: 0)
-│       ├── synthesis/                  # Cell count, gate breakdown, area reports
-│       └── routing/                    # Wirelength and routing reports
-├── scripts/
-│   ├── gen_crc.py                      # Parallel CRC generator & GF(2) Galois matrix solver
-│   └── run_all_tests.py                # Master regression test runner
-└── axi4_pcie6_bridge_top.gds           # Final 90 MB Tapeout GDSII File
+├── rtl/                                # Synthesizable Verilog RTL (TX + Golden RX)
+│   ├── axi4_pcie6_bridge_top.v         # Top-level TX bridge (GDSII top)
+│   ├── pcie6_crossbar_top.v            # Dual 512-bit crossbar & packet-locked arbiter
+│   ├── s2_axis_regslice.v              # 2-slot AXI4-Stream skid buffer
+│   ├── pcie6_link_layer.v              # Pipelined 2048-bit FLIT packetizer
+│   ├── s2_crc32_gen.v                  # Compact parameterized IEEE 802.3 CRC-32
+│   ├── pcie6_fec.v                     # [2048, 2036, 4] SEC-DED FEC (comb + 2-stage pipe)
+│   ├── pcie6_protocol_to_phy.v         # 4-lane striping & Gray-coded PAM4 mapper
+│   ├── pcie6_phy_to_protocol.v         # Golden RX PAM4 demapper & destriper
+│   └── pcie6_flit_depacketizer.v       # Golden RX FEC decoder, sequential CRC & AXI unpacker
+├── invigilator_tb/                     # 5 adversarial invigilator testbenches
+├── tb/                                 # Original unit & workload testbenches
+├── sim/                                # Simulation artifacts
+├── axi4_pcie6_bridge_top_sky130hd.gds  # Updated SkyWater 130 nm GDSII (0 KLayout DRC)
+└── README.md
 ```
 
 ---
 
-## 🚀 How to Reproduce
-
-### 1. Run Complete Simulation Regression
-Requires Icarus Verilog (`iverilog`) and Python 3:
-```bash
-python scripts/run_all_tests.py
-```
-
-### 2. Run Extra Stress & Boundary Testbenches (8 Tests)
-```bash
-python extra_testbenches/run_extra_tests.py
-```
-
-To run individual testbenches:
-```bash
-# End-to-end full integration testbench:
-iverilog -g2005 -o sim/tb_bridge_complete.vvp rtl/*.v tb/tb_bridge_complete.v
-vvp sim/tb_bridge_complete.vvp
-
-# SmartNIC network packet workload:
-iverilog -g2005 -o sim/tb_workload_network.vvp rtl/*.v tb/tb_workload_network.v
-vvp sim/tb_workload_network.vvp
-
-# ML inference tensor burst workload:
-iverilog -g2005 -o sim/tb_workload_ml.vvp rtl/*.v tb/tb_workload_ml.v
-vvp sim/tb_workload_ml.vvp
-```
-
-### 3. Run Physical Design to GDSII (OpenLane)
-Inside Docker / WSL with OpenLane installed:
-```bash
-cd ~/OpenLane
-# Interactive step-by-step or automated flow:
-./flow.tcl -design /path/to/flow -config_file /path/to/flow/config.json -tag sarcathon_tapeout
-```
-View the final generated layout:
-```bash
-klayout axi4_pcie6_bridge_top.gds
-```
-
----
-
-## 📈 Advanced Node Scaling: 15nm FinFET Analysis
-
-While implemented on SkyWater 130nm to achieve zero DRC errors on open-source silicon, the synthesizable RTL is **100% technology-independent** and can directly target advanced FinFET nodes:
-
-| Parameter | SkyWater 130nm (Implemented) | 15nm FinFET (`nangate15` / FreePDK15) |
-|---|---|---|
-| **Transistor Architecture** | Planar Bulk CMOS | 3D FinFET |
-| **Operating Frequency** | 100 MHz (10.0 ns) | **≥ 667 MHz – 1 GHz (1.0 ns)** |
-| **Logic Core Area** | 303,494 µm² (0.303 mm²) | **~8,500 µm² (>35× area reduction)** |
-| **Die Footprint** | 1500 × 1500 µm | **250 × 250 µm** |
-| **Core Supply Voltage** | 1.8 V | **0.75 V – 0.8 V** |
-| **RTL Changes Needed** | None | **Zero RTL changes required** |
-
----
-
-## 📄 License & Attribution
+## License
 Developed for the **SARCATHON 2026 Semicon Hackathon** (Student Alumni Relations Cell, IIT Bombay).  
-Open-source under the Apache-2.0 License.
+Released under the Apache-2.0 License.
