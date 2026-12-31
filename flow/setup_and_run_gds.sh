@@ -34,7 +34,7 @@ DESIGN_DIR="$WORK_DIR/OpenLane/designs/axi4_pcie6_bridge_top"
 mkdir -p "$DESIGN_DIR/src"
 
 echo "[*] Copying RTL and configuration files to $DESIGN_DIR..."
-cp "$PROJECT_ROOT"/rtl/*.v "$DESIGN_DIR/src/"
+cp "$PROJECT_ROOT"/rtl/*.{v,vh} "$DESIGN_DIR/src/"
 cp "$PROJECT_ROOT/flow/constraints.sdc" "$DESIGN_DIR/constraints.sdc"
 
 # Create OpenLane config.json with local src paths
@@ -42,6 +42,7 @@ cat > "$DESIGN_DIR/config.json" << 'EOF'
 {
     "DESIGN_NAME": "axi4_pcie6_bridge_top",
     "VERILOG_FILES": "dir::src/*.v",
+    "VERILOG_INCLUDE_DIRS": ["dir::src"],
     "CLOCK_PORT": "clk",
     "CLOCK_PERIOD": 10.0,
     "PNR_SDC_FILE": "dir::constraints.sdc",

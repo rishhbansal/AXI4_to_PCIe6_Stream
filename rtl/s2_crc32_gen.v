@@ -54,3 +54,25 @@ module s2_crc32_beat #(parameter DATA_W = 64) (
         nvalid   = nv;
     end
 endmodule
+
+// Bytes 250..255 carry CRC/FEC and are excluded from the CRC calculation.
+module pcie6_flit_crc_step (
+    input  wire [31:0]  crc_in,
+    input  wire [255:0] word_data,
+    input  wire         last_word,
+    output wire [31:0]  crc_out
+);
+    wire [31:0] crc_after_26_bytes;
+    wire [31:0] crc_after_32_bytes;
+
+    s2_crc32_beat #(.DATA_W(208)) u_prefix (
+        .crc_in(crc_in), .data(word_data[207:0]), .keep({26{1'b1}}),
+        .crc_full(crc_after_26_bytes), .crc_part(), .nvalid()
+    );
+    s2_crc32_beat #(.DATA_W(48)) u_suffix (
+        .crc_in(crc_after_26_bytes), .data(word_data[255:208]), .keep({6{1'b1}}),
+        .crc_full(crc_after_32_bytes), .crc_part(), .nvalid()
+    );
+
+    assign crc_out = last_word ? crc_after_26_bytes : crc_after_32_bytes;
+endmodule

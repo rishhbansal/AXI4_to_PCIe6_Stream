@@ -1,0 +1,12 @@
+// Custom 256-byte FLIT, transmitted least-significant byte first.
+`ifndef PCIE6_FLIT_LAYOUT_VH
+`define PCIE6_FLIT_LAYOUT_VH
+`define BRIDGE_FLIT_BITS 2048
+`define BRIDGE_KEEP_BASE 1536
+`define BRIDGE_SEQ_RANGE 1743:1728
+`define BRIDGE_COUNT_RANGE 1745:1744
+`define BRIDGE_EOP_BIT 1746
+`define BRIDGE_SOURCE_BIT 1747
+`define BRIDGE_CRC_RANGE 2031:2000
+`define BRIDGE_FEC_RANGE 2043:2032
+`endif

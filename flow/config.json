@@ -9,6 +9,7 @@
         "dir::../rtl/pcie6_protocol_to_phy.v",
         "dir::../rtl/axi4_pcie6_bridge_top.v"
     ],
+    "VERILOG_INCLUDE_DIRS": ["dir::../rtl"],
     "CLOCK_PORT": "clk",
     "CLOCK_PERIOD": 5.0,
     "CLOCK_NET": "clk",

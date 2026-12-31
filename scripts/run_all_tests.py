@@ -1,73 +1,56 @@
+"""Run the current custom-FLIT bridge regression in Icarus or Vivado XSim."""
+import argparse
+from pathlib import Path
 import subprocess
 import sys
-import os
+from tempfile import TemporaryDirectory
 
-TESTS = [
-    ("CRC-32 Golden Value Check", ["rtl/s2_crc32_gen.v", "tb/tb_crc_beat.v"], "sim/tb_crc_beat.vvp"),
-    ("Directed & Fault Loopback (51 cases)", ["rtl/s2_crc32_gen.v", "prototypes/s2_pkt_framer.v", "prototypes/s2_pkt_checker.v", "tb/tb_loopback.v"], "sim/tb_loopback.vvp"),
-    ("Network Packet Workload (SmartNIC 64B-9000B)", [
-        "rtl/s2_crc32_gen.v", "rtl/s2_axis_regslice.v", "rtl/pcie6_fec.v",
-        "rtl/pcie6_crossbar_top.v", "rtl/pcie6_link_layer.v", "rtl/pcie6_protocol_to_phy.v",
-        "rtl/pcie6_phy_to_protocol.v", "rtl/pcie6_flit_depacketizer.v", "rtl/axi4_pcie6_bridge_top.v",
-        "tb/tb_workload_network.v"
-    ], "sim/tb_workload_network.vvp"),
-    ("ML Inference Accelerator Workload (Tensor Bursts)", [
-        "rtl/s2_crc32_gen.v", "rtl/s2_axis_regslice.v", "rtl/pcie6_fec.v",
-        "rtl/pcie6_crossbar_top.v", "rtl/pcie6_link_layer.v", "rtl/pcie6_protocol_to_phy.v",
-        "rtl/pcie6_phy_to_protocol.v", "rtl/pcie6_flit_depacketizer.v", "rtl/axi4_pcie6_bridge_top.v",
-        "tb/tb_workload_ml.v"
-    ], "sim/tb_workload_ml.vvp"),
-    ("Fault Tolerance, FEC & Reset Recovery", [
-        "rtl/s2_crc32_gen.v", "rtl/s2_axis_regslice.v", "rtl/pcie6_fec.v",
-        "rtl/pcie6_crossbar_top.v", "rtl/pcie6_link_layer.v", "rtl/pcie6_protocol_to_phy.v",
-        "rtl/pcie6_phy_to_protocol.v", "rtl/pcie6_flit_depacketizer.v", "rtl/axi4_pcie6_bridge_top.v",
-        "tb/tb_fault_tolerance.v"
-    ], "sim/tb_fault_tolerance.vvp"),
-    ("Full End-to-End Bridge Architecture Integration", [
-        "rtl/s2_crc32_gen.v", "rtl/s2_axis_regslice.v", "rtl/pcie6_fec.v",
-        "rtl/pcie6_crossbar_top.v", "rtl/pcie6_link_layer.v", "rtl/pcie6_protocol_to_phy.v",
-        "rtl/pcie6_phy_to_protocol.v", "rtl/pcie6_flit_depacketizer.v", "rtl/axi4_pcie6_bridge_top.v",
-        "tb/tb_bridge_complete.v"
-    ], "sim/tb_bridge_complete.vvp")
-]
+
+ROOT = Path(__file__).resolve().parents[1]
+RTL = ROOT / "rtl"
+TESTBENCH = ROOT / "tb" / "tb_bridge_regression.sv"
+TOP = TESTBENCH.stem
+PASS_MARKER = "PASS: payload, TKEEP, TLAST"
+
+
+def run(command, workdir):
+    result = subprocess.run(
+        [str(arg) for arg in command], cwd=workdir, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
+    )
+    if result.returncode:
+        print(result.stdout, end="", file=sys.stderr)
+        raise subprocess.CalledProcessError(result.returncode, command)
+    return result.stdout
+
 
 def main():
-    print("=" * 70)
-    print("  SARCATHON 2026: AXI4 <-> PCIe Gen 6 Complete Regression Suite")
-    print("=" * 70)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--vivado-bin", type=Path, help="Path to Vivado bin (default simulator: Icarus)")
+    args = parser.parse_args()
+    sources = sorted(RTL.glob("*.v"))
 
-    passed = 0
-    total = len(TESTS)
-
-    for name, sources, vvp_file in TESTS:
-        print(f"\n[*] Compiling: {name}...")
-        compile_cmd = ["iverilog", "-g2005", "-o", vvp_file] + sources
-        res = subprocess.run(compile_cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            print(f"[FAIL] Compilation error for {name}:")
-            print(res.stderr)
-            continue
-
-        print(f"[*] Running: {vvp_file}...")
-        sim_res = subprocess.run(["vvp", vvp_file], capture_output=True, text=True)
-        output = sim_res.stdout
-
-        if "PASSED" in output and "FAILED" not in output and "ERROR" not in output:
-            print(f"[PASS] {name}")
-            passed += 1
+    with TemporaryDirectory(prefix="bridge-regression-") as workdir:
+        if args.vivado_bin:
+            bin_dir = args.vivado_bin.resolve()
+            suffix = ".bat" if sys.platform == "win32" else ""
+            xvlog, xelab, xsim = (bin_dir / (name + suffix) for name in ("xvlog", "xelab", "xsim"))
+            run([xvlog, "-i", RTL, *sources], workdir)
+            run([xvlog, "-sv", TESTBENCH], workdir)
+            run([xelab, TOP, "-s", TOP], workdir)
+            output = run([xsim, TOP, "-runall"], workdir)
         else:
-            print(f"[FAIL] {name}")
-            print(output)
+            run(["iverilog", "-g2012", "-I", RTL, "-s", TOP, "-o", "bridge.vvp", *sources, TESTBENCH], workdir)
+            output = run(["vvp", "bridge.vvp"], workdir)
 
-    print("\n" + "=" * 70)
-    print(f" REGRESSION SUMMARY: {passed}/{total} Test Suites Passed ({passed/total*100:.1f}%)")
-    print("=" * 70)
-    if passed == total:
-        print(" >>> ALL VERIFICATION REQUIREMENTS SATISFIED <<< \n")
-        return 0
-    else:
-        print(" >>> REGRESSION HAD FAILURES <<< \n")
-        return 1
+    print(output, end="")
+    return 0 if PASS_MARKER in output else 1
+
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"{Path(error.cmd[0]).name} exited with status {error.returncode}")
+    except OSError as error:
+        sys.exit(str(error))

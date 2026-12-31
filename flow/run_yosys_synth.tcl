@@ -3,12 +3,14 @@
 # Analyzes gate count, cell area, and register utilization for axi4_pcie6_bridge_top
 # -----------------------------------------------------------------------------
 
+yosys -import
+
 # Read Verilog RTL sources
 read_verilog -sv rtl/s2_crc32_gen.v
 read_verilog -sv rtl/s2_axis_regslice.v
 read_verilog -sv rtl/pcie6_fec.v
 read_verilog -sv rtl/pcie6_crossbar_top.v
-read_verilog -sv rtl/pcie6_link_layer.v
+read_verilog -sv -Irtl rtl/pcie6_link_layer.v
 read_verilog -sv rtl/pcie6_protocol_to_phy.v
 read_verilog -sv rtl/axi4_pcie6_bridge_top.v
 
@@ -31,4 +33,4 @@ opt
 stat
 
 # Print synthesis completion notice
-puts "\n[SYNTHESIS COMPLETE] Check cell counts and register allocation above.\n"
+puts {Synthesis complete. See the cell and register statistics above.}

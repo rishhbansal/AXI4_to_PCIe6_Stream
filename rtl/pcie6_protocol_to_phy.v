@@ -38,8 +38,8 @@ module pcie6_protocol_to_phy (
     input  wire         phy_ready
 );
 
-    // Flow control: ready when PHY is ready
-    assign flit_tready = phy_ready;
+    // The output register may accept a word whenever it is empty or draining.
+    assign flit_tready = !rst && (!phy_sym_valid || phy_ready);
 
     // 1. Multi-lane Striping:
     // 32 bytes striped round-robin across Lane 0..3:
@@ -105,7 +105,7 @@ module pcie6_protocol_to_phy (
             phy_sym_valid  <= 1'b0;
             phy_flit_start <= 1'b0;
             phy_flit_end   <= 1'b0;
-        end else if (phy_ready) begin
+        end else if (flit_tready) begin
             phy_sym_valid  <= flit_tvalid;
             phy_flit_start <= flit_tstart;
             phy_flit_end   <= flit_tend;

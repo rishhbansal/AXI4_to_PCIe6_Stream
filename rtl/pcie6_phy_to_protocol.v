@@ -27,8 +27,13 @@ module pcie6_phy_to_protocol (
     output reg  [255:0] flit_rx_data,
     output reg          flit_rx_valid,
     output reg          flit_rx_start,
-    output reg          flit_rx_end
+    output reg          flit_rx_end,
+    output wire         phy_ready,
+    input  wire         flit_rx_ready
 );
+
+    // A one-word elastic register propagates backpressure to the symbol bus.
+    assign phy_ready = !rst && (!flit_rx_valid || flit_rx_ready);
 
     // 1. Gray De-mapping function (PAM4 Symbol -> 2 bits):
     function [1:0] gray_pam4_to_bin;
@@ -79,7 +84,7 @@ module pcie6_phy_to_protocol (
             flit_rx_valid <= 1'b0;
             flit_rx_start <= 1'b0;
             flit_rx_end   <= 1'b0;
-        end else begin
+        end else if (phy_ready) begin
             flit_rx_valid <= phy_sym_valid;
             flit_rx_start <= phy_flit_start;
             flit_rx_end   <= phy_flit_end;

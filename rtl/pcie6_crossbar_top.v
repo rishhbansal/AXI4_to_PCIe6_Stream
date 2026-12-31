@@ -43,15 +43,13 @@ module pcie6_crossbar_top #(
     input  wire                 m_raw_tready
 );
 
-    reg grant;   // 0 = Source 0, 1 = Source 1
-    reg locked;  // 1 = locked to current source mid-packet
+    reg preferred_source;
+    reg packet_source;
+    reg locked;
 
-    wire req0 = s0_axis_tvalid;
-    wire req1 = s1_axis_tvalid;
-
-    // Next round-robin candidate
-    wire next_grant = (!locked) ? ((grant == 1'b0) ? (req1 ? 1'b1 : 1'b0) :
-                                                     (req0 ? 1'b0 : 1'b1)) : grant;
+    wire preferred_valid = preferred_source ? s1_axis_tvalid : s0_axis_tvalid;
+    wire grant = locked ? packet_source :
+                          (preferred_valid ? preferred_source : !preferred_source);
 
     // Selected source mux
     wire [DATA_W-1:0] sel_tdata  = (grant == 1'b0) ? s0_axis_tdata  : s1_axis_tdata;
@@ -69,12 +67,13 @@ module pcie6_crossbar_top #(
     wire              arb_tready;
 
     // Assign ready strictly to the granted source
-    assign s0_axis_tready = (grant == 1'b0) ? arb_tready : 1'b0;
-    assign s1_axis_tready = (grant == 1'b1) ? arb_tready : 1'b0;
+    assign s0_axis_tready = !rst && !grant && arb_tready;
+    assign s1_axis_tready = !rst && grant && arb_tready;
 
     always @(posedge clk) begin
         if (rst) begin
-            grant      <= 1'b0;
+            preferred_source <= 1'b0;
+            packet_source    <= 1'b0;
             locked     <= 1'b0;
             arb_tdata  <= {DATA_W{1'b0}};
             arb_tkeep  <= {KEEP_W{1'b0}};
@@ -89,17 +88,12 @@ module pcie6_crossbar_top #(
                 arb_tlast  <= sel_tlast;
                 arb_tsrc   <= sel_tsrc;
 
-                if (sel_tlast) begin
-                    locked <= 1'b0;
-                    grant  <= next_grant;
-                end else begin
-                    locked <= 1'b1;
-                end
+                packet_source <= grant;
+                locked <= !sel_tlast;
+                if (sel_tlast)
+                    preferred_source <= !grant;
             end else if (arb_tready) begin
                 arb_tvalid <= 1'b0;
-                if (!locked) begin
-                    grant <= next_grant;
-                end
             end
         end
     end
