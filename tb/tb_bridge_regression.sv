@@ -48,9 +48,17 @@ module tb_bridge_regression;
         .flit_rx_data(rx_data), .flit_rx_valid(rx_valid), .flit_rx_start(rx_start), .flit_rx_end(rx_end)
     );
 
+    // Inject a valid SEC-DED codeword delta in the reserved trailer nibble.
+    // CRC covers bytes 0..249, so this checks format validation independently.
+    reg bad_trailer = 0;
+    wire [11:0] parity_delta;
+    pcie6_fec_encoder u_delta (.data_in({1'b1, {2035{1'b0}}}), .parity_out(parity_delta));
+    wire [255:0] checked_word = bad_trailer && rx_end ?
+        rx_data ^ {4'h8, parity_delta, 240'd0} : rx_data;
+
     pcie6_flit_depacketizer rx (
         .clk(clk), .rst(rst),
-        .flit_rx_data(rx_data), .flit_rx_valid(rx_valid),
+        .flit_rx_data(checked_word), .flit_rx_valid(rx_valid),
         .flit_rx_start(rx_start), .flit_rx_end(rx_end), .flit_rx_ready(rx_ready),
         .m_axis_tdata(output_data), .m_axis_tkeep(output_keep), .m_axis_tvalid(output_valid),
         .m_axis_tlast(output_last), .m_axis_tsrc(output_source), .m_axis_tready(output_ready),
@@ -290,6 +298,13 @@ module tb_bridge_regression;
             finish_case(2, 1);
         end
 
+        reset_test();
+        bad_trailer = 1;
+        send_beat(0, 12, FULL, 1);
+        finish_case(1, 0);
+        if (frame_errors != 1 || fec_errors || crc_errors)
+            $fatal(1, "Invalid reserved trailer accepted or misclassified");
+        bad_trailer = 0;
         reset_test();
         send_beat(0, 10, FULL, 1);
         wait (phy_word == 3);

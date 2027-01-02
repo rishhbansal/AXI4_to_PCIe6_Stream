@@ -44,7 +44,7 @@ cat > "$DESIGN_DIR/config.json" << 'EOF'
     "VERILOG_FILES": "dir::src/*.v",
     "VERILOG_INCLUDE_DIRS": ["dir::src"],
     "CLOCK_PORT": "clk",
-    "CLOCK_PERIOD": 10.0,
+    "CLOCK_PERIOD": 5.0,
     "PNR_SDC_FILE": "dir::constraints.sdc",
     "FP_SIZING": "relative",
     "FP_CORE_UTIL": 35,
@@ -58,10 +58,16 @@ EOF
 
 echo "[*] Setup complete!"
 echo "[*] Now running OpenLane flow to generate GDSII..."
-make mount <<< "./flow.tcl -design axi4_pcie6_bridge_top -tag sarcathon_run1"
+RUN_TAG="sarcathon_$(date +%Y%m%d_%H%M%S)_$$"
+make mount <<< "./flow.tcl -design axi4_pcie6_bridge_top -tag $RUN_TAG"
 
 echo "=================================================================="
+GDS_PATH="$DESIGN_DIR/runs/$RUN_TAG/results/final/gds/axi4_pcie6_bridge_top.gds"
+if [[ ! -s "$GDS_PATH" ]]; then
+    echo "[ERROR] Flow did not produce $GDS_PATH" >&2
+    exit 1
+fi
 echo " FLOW COMPLETE!"
 echo " Your final GDSII file is located at:"
-echo " $DESIGN_DIR/runs/sarcathon_run1/results/final/gds/axi4_pcie6_bridge_top.gds"
+echo " $DESIGN_DIR/runs/$RUN_TAG/results/final/gds/axi4_pcie6_bridge_top.gds"
 echo "=================================================================="

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-gen_crc.py -- generate parallel CRC-32 beat-update RTL (s2_crc32_gen.v)
+gen_crc.py -- generate parallel CRC-32 beat-update RTL (s2_crc32_generated.v)
 
 CRC-32/IEEE-802.3 ("Ethernet" CRC; same polynomial PCIe uses for LCRC/ECRC):
   reflected polynomial 0xEDB88320, init 0xFFFFFFFF, final XOR 0xFFFFFFFF.
@@ -285,7 +285,7 @@ def emit_wrapper(widths):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--widths", type=int, nargs="+", default=[32, 64, 128, 256, 512])
-    ap.add_argument("--out", default="rtl/s2_crc32_gen.v")
+    ap.add_argument("--out", default="s2_crc32_generated.v")
     ap.add_argument("--no-selftest", action="store_true")
     a = ap.parse_args()
     if not a.no_selftest:

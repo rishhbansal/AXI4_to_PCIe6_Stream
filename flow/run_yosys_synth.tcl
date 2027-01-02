@@ -18,7 +18,7 @@ read_verilog -sv rtl/axi4_pcie6_bridge_top.v
 hierarchy -check -top axi4_pcie6_bridge_top
 
 # Generic synthesis
-proc
+yosys proc
 opt
 fsm
 opt

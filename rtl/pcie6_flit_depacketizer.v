@@ -26,6 +26,15 @@ module pcie6_flit_depacketizer #(
     output reg                    crc_err,
     output reg                    framing_err
 );
+
+    // The wire format has fixed-width fields. Reject incompatible parameter
+    // overrides during elaboration, before Verilog can truncate a stream.
+    generate
+        if (OUT_DATA_W != 512 || OUT_KEEP_W != 64) begin : unsupported_width
+            bridge_requires_512_bit_axi_64_bit_keep_and_256_bit_link invalid_configuration();
+        end
+    endgenerate
+
     localparam [1:0] IDLE = 0, CHECK_CRC = 1, OUTPUT_BEATS = 2;
     localparam [3:0] FIFO_DEPTH = 4'd8;
 
@@ -128,6 +137,9 @@ module pcie6_flit_depacketizer #(
                     read_ptr <= read_ptr + 3'd1;
                     if (uncorrectable) begin
                         fec_fatal <= 1'b1;
+                    end else if (|corrected_data[2035:2032] || |corrected_data[1999:1748]) begin
+                        // Reserved header, padding, and trailer bits must decode to zero.
+                        framing_err <= 1'b1;
                     end else begin
                         checked_flit <= corrected_data[2031:0];
                         fec_corrected <= corrected;

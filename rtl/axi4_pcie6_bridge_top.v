@@ -61,6 +61,15 @@ module axi4_pcie6_bridge_top #(
     input  wire                 phy_ready
 );
 
+    // The wire format has fixed-width fields. Reject incompatible parameter
+    // overrides during elaboration, before Verilog can truncate a stream.
+    generate
+        if (DATA_W != 512 || KEEP_W != 64) begin : unsupported_width
+            bridge_requires_512_bit_axi_64_bit_keep_and_256_bit_link invalid_configuration();
+        end
+    endgenerate
+
+
     // -------------------------------------------------------------------------
     // Internal Bus 1: Raw Internal Parallel Bus (512-bit)
     // -------------------------------------------------------------------------

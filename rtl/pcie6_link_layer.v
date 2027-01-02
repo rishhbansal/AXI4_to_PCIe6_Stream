@@ -20,6 +20,15 @@ module pcie6_link_layer #(
     output wire                    flit_tend,
     input  wire                    flit_tready
 );
+
+    // The wire format has fixed-width fields. Reject incompatible parameter
+    // overrides during elaboration, before Verilog can truncate a stream.
+    generate
+        if (IN_DATA_W != 512 || OUT_DATA_W != 256) begin : unsupported_width
+            bridge_requires_512_bit_axi_64_bit_keep_and_256_bit_link invalid_configuration();
+        end
+    endgenerate
+
     localparam [2:0] ACCUM = 0, CRC_LOAD = 1, CRC = 2,
                      FEC_STAGE1 = 3, FEC_STAGE2 = 4, SEND = 5;
 
